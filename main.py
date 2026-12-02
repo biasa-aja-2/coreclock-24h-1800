@@ -110,9 +110,15 @@ def on_batch(state, batch):
     global regime_long, peak_value
     close = None
     for bar in batch["bars"]:
-        if bar["symbol"] != SYMBOL:
+        if bar.get("symbol") != SYMBOL:
             continue
-        close = float(bar["c"])
+        try:
+            bar_close = float(bar.get("c"))
+        except (TypeError, ValueError):
+            continue  # malformed bar: never let one bad bar kill the race
+        if bar_close <= 0:
+            continue  # a non-positive close would poison the EMA
+        close = bar_close
         ema.step(close)
 
     if state.warming_up or ema.value is None or close is None:
@@ -142,6 +148,12 @@ def on_batch(state, batch):
     cost = held.cost
     if peak_value is None or value > peak_value:
         peak_value = value
+
+    if value <= 0:
+        # Degenerate mark (never on real bars): the position cannot be
+        # priced, so exit it in full instead of dividing by its value
+        # in the partial-sell math below.
+        return _sell(held.qty)
 
     # Exit on the first reason that fires, one clip at a time, so a big
     # position unwinds over a few bars instead of in one expensive fill.
